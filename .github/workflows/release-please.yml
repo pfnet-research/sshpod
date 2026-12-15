@@ -2,7 +2,7 @@ name: Release Please
 
 # Keeps a release pull request open that bumps the version in Cargo.toml and
 # Cargo.lock and updates CHANGELOG.md from the commits on main. Merging it tags
-# the release, which starts the Release workflow.
+# the release and explicitly starts the Release workflow.
 on:
   push:
     branches:
@@ -14,25 +14,54 @@ permissions:
 
 concurrency:
   group: release-please
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   release-please:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
+      pr-branch: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
     steps:
-      # A GitHub App token is used because pull requests and tags created with
-      # the default token do not start other workflows.
-      - name: Create release app token
-        id: app-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-
       - name: Open or update the release pull request
+        id: release
         uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
         with:
-          token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  dispatch:
+    needs: release-please
+    if: needs.release-please.outputs.tag != '' || needs.release-please.outputs.pr-branch != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # GITHUB_TOKEN suppresses the tag push trigger, but allows workflow_dispatch.
+      - name: Start the release workflow
+        if: needs.release-please.outputs.tag != ''
+        env:
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: gh workflow run release.yml --ref "$TAG"
+
+      # Run the same checks on the PR head without waiting for approval of a
+      # pull_request run created by GITHUB_TOKEN.
+      - name: Start checks for the release pull request
+        if: needs.release-please.outputs.pr-branch != ''
+        env:
+          PR_BRANCH: ${{ needs.release-please.outputs.pr-branch }}
+        run: |
+          set -euo pipefail
+          for workflow in ci.yml e2e.yml installers.yml release.yml; do
+            gh workflow run "$workflow" --ref "$PR_BRANCH"
+          done

@@ -1,7 +1,7 @@
 name: Release
 
 # Every run builds the five release archives and checks them. A run for a
-# version tag (pushed by release-please when its release pull request is merged)
+# version tag (dispatched by Release Please after the release PR is merged)
 # also uploads them to the draft release for that tag and publishes it.
 on:
   push:
